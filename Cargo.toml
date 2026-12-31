@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "Self-hosted OpenAI-compatible speech transcription with TinyASR"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/Lqm1/tinyasr-server"
+repository = "https://github.com/fupzlito/tinyasr-server"
 publish = false
 
 [dependencies]
@@ -15,7 +15,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 subtle = "2"
 tempfile = "3"
-tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "39021c5372df3d311c9968583c60331e03ab097b" }
+tinyasr = { git = "https://github.com/NousResearch/hermes-asr", rev = "bf5127252dd1d8854968869e32fd2f8fefb3c9e8" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 [dev-dependencies]

@@ -662,7 +662,7 @@ dependencies = [
 [[package]]
 name = "tinyasr"
 version = "0.1.0"
-source = "git+https://github.com/dkaraush/tinyasr?rev=39021c5372df3d311c9968583c60331e03ab097b#39021c5372df3d311c9968583c60331e03ab097b"
+source = "git+https://github.com/NousResearch/hermes-asr?rev=bf5127252dd1d8854968869e32fd2f8fefb3c9e8#bf5127252dd1d8854968869e32fd2f8fefb3c9e8"
 
 [[package]]
 name = "tinyasr-server"

@@ -5,15 +5,18 @@ FROM builder AS deps
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src/main.rs src/main.rs
-RUN cargo fetch --locked
+RUN cargo fetch --locked && mkdir /licenses && \
+    cd "$CARGO_HOME"/git/checkouts/hermes-asr-*/* && cp LICENSE NOTICE /licenses/
 
 FROM deps AS build
 COPY src src
 RUN cargo build --release --locked
 
 # The pinned TinyASR checkout contains the matching quantized models.
-FROM deps AS models
-RUN mkdir /models /extra && cd "$CARGO_HOME"/git/checkouts/tinyasr-*/*/models && \
+FROM builder AS models
+# Hermes vendors only the runtime. Fetch weights from its exact UPSTREAM revision.
+ADD https://github.com/dkaraush/tinyasr.git#c2e03f26442ab2e4b9e14c3919a85eede2f86d84:models /packed
+RUN mkdir /models /extra && cd /packed && \
     for file in *.gz; do gzip -dc "$file" > "/extra/${file%.gz}" || exit 1; done && \
     mv /extra/en-ru-uk.tzf /extra/ja.tzf /extra/silero_vad.onnx \
        /extra/tinylid.bin /extra/tinypar.tpar /models/
@@ -38,6 +41,7 @@ COPY --from=ffmpeg /ffmpeg/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=ffmpeg /ffmpeg/COPYING.LGPLv2.1 /usr/share/doc/ffmpeg/COPYING.LGPLv2.1
 COPY --from=models /models /models
 COPY --from=build /app/target/release/tinyasr-server /usr/local/bin/tinyasr-server
+COPY --from=deps /licenses /usr/share/doc/hermes-asr
 COPY LICENSE /usr/share/doc/tinyasr-server/LICENSE
 ENV BIND_ADDR=0.0.0.0:8080 TINYASR_MODEL_DIR=/models
 EXPOSE 8080
