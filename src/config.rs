@@ -40,6 +40,14 @@ pub struct InferenceConfig {
     #[arg(long, env = "TINYASR_LANGUAGE", default_value = "auto")]
     pub language: String,
 
+    /// Split automatic requests at pauses and detect a language per segment.
+    #[arg(long, env = "TINYASR_SEGMENTED", default_value_t = false, action = clap::ArgAction::Set)]
+    pub segmented: bool,
+
+    /// Restrict automatic detection to these installed base codes, e.g. en,ru.
+    #[arg(long, env = "TINYASR_ALLOWED_LANGUAGES", value_delimiter = ',')]
+    pub allowed_languages: Vec<String>,
+
     /// Full-context beam width. Set to 1 for greedy decoding.
     #[arg(long, env = "TINYASR_BEAM", default_value_t = tinyasr::DEFAULT_BEAM as u16, value_parser = clap::value_parser!(u16).range(1..=64))]
     pub beam: u16,

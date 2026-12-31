@@ -85,7 +85,7 @@ paths:
                   examples: [en, ja, ja-Hira]
                 'languages[]':
                   type: array
-                  description: Alternative to language. Only one language per recording is supported.
+                  description: Alternative to language. A single explicit language disables automatic switching.
                   maxItems: 1
                   items: { type: string }
                 prompt:
@@ -182,7 +182,7 @@ components:
             type: { type: string, const: duration }
             seconds: { type: integer, minimum: 0 }
         task: { type: string, const: transcribe }
-        language: { type: string }
+        language: { type: string, description: "In segmented mode, the first language that produced words or und if empty." }
         duration: { type: number, minimum: 0 }
         words:
           type: array

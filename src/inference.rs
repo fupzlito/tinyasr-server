@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use tinyasr::{Models, SAMPLE_RATE, Transcription, Word, lid};
+use tinyasr::{Models, SAMPLE_RATE, Transcription, Vad, Word, lid};
 
 use crate::config::InferenceConfig;
 
@@ -15,6 +15,8 @@ pub struct Engine {
     packs: BTreeMap<String, PathBuf>,
     cache: Mutex<VecDeque<(PathBuf, Arc<Models>)>>,
     detector: Option<lid::Model>,
+    candidates: Vec<String>,
+    segment_vad: Option<Vad>,
 }
 
 #[derive(Debug)]
@@ -35,10 +37,15 @@ impl Engine {
         let packs =
             discover(dir).with_context(|| format!("reading models in {}", dir.display()))?;
         ensure!(!packs.is_empty(), "no .tzf files in {}", dir.display());
+        let candidates = detection_languages(&config.allowed_languages, &packs)?;
+        let mut segment_vad = None;
         let detector = if config.language == "auto" {
             let mut lid =
                 lid::Model::from_file(dir.join("tinylid.bin")).map_err(anyhow::Error::msg)?;
             let vad = fs::read(dir.join("silero_vad.onnx")).context("reading silero_vad.onnx")?;
+            if config.segmented {
+                segment_vad = Some(Vad::from_onnx(&vad).map_err(anyhow::Error::msg)?);
+            }
             lid.set_vad(&vad).map_err(anyhow::Error::msg)?;
             lid.set_threads(config.threads.into());
             Some(lid)
@@ -50,10 +57,12 @@ impl Engine {
             packs,
             cache: Mutex::default(),
             detector,
+            candidates,
+            segment_vad,
         };
         // Warm one pack and fail at startup if the configured files are not usable.
         let language = if engine.detector.is_some() {
-            engine.packs.first_key_value().unwrap().0.as_str()
+            engine.candidates[0].as_str()
         } else {
             &engine.config.language
         };
@@ -98,6 +107,51 @@ impl Engine {
 
     pub fn transcribe(
         &self,
+        chunks: impl Iterator<Item = Vec<f32>>,
+        language: Option<&str>,
+        prompt: &str,
+        keywords: &[String],
+    ) -> Result<Transcript, InferenceError> {
+        let (None, Some(vad), Some(detector)) = (language, &self.segment_vad, &self.detector)
+        else {
+            return self.single(chunks, language, prompt, keywords);
+        };
+
+        let mut result = Transcript {
+            language: "und".into(),
+            duration: 0.0,
+            pieces: Vec::new(),
+        };
+        let candidates: Vec<_> = self.candidates.iter().map(String::as_str).collect();
+        let mut windows =
+            crate::segment::windows(chunks, vad, |samples| detector.detect(samples, &candidates))
+                .peekable();
+        let mut total = 0;
+        while let Some((code, first)) = windows.next() {
+            if code.is_empty() {
+                total += first.len();
+                continue;
+            }
+            // Feed the normal file decoder lazily. Only a real language change
+            // or the end of the upload should finish its transcription.
+            let offset = seconds(total) as f32;
+            let rest = std::iter::from_fn(|| {
+                windows
+                    .next_if(|(lang, _)| lang == &code)
+                    .map(|(_, pcm)| pcm)
+            });
+            let audio = std::iter::once(first)
+                .chain(rest)
+                .inspect(|pcm| total += pcm.len());
+            let part = self.single(audio, Some(&code), prompt, keywords)?;
+            result.append(part, offset);
+        }
+        result.duration = seconds(total);
+        Ok(result)
+    }
+
+    fn single(
+        &self,
         mut chunks: impl Iterator<Item = Vec<f32>>,
         language: Option<&str>,
         prompt: &str,
@@ -109,7 +163,7 @@ impl Engine {
             (Some(code), _) => normalize(code),
             (None, None) => normalize(&self.config.language),
             (None, Some(detector)) => {
-                let candidates: Vec<_> = self.packs.keys().map(String::as_str).collect();
+                let candidates: Vec<_> = self.candidates.iter().map(String::as_str).collect();
                 // TinyLID uses the first 30 seconds of speech. Skip long stretches
                 // of leading silence without losing the original time base.
                 let window = SAMPLE_RATE as usize * 30;
@@ -175,6 +229,44 @@ impl Engine {
     }
 }
 
+impl Transcript {
+    fn append(&mut self, mut part: Transcript, offset: f32) {
+        let mut words = part.pieces.iter_mut().flatten();
+        let Some(first) = words.next() else { return };
+        if self.language == "und" {
+            self.language = part.language;
+        }
+        // Independent decoders may mark their first token as joined.
+        first.join = false;
+        for word in std::iter::once(first).chain(words) {
+            word.start += offset;
+            word.end += offset;
+        }
+        self.pieces.extend(part.pieces);
+    }
+}
+
+fn detection_languages(
+    allowed: &[String],
+    packs: &BTreeMap<String, PathBuf>,
+) -> Result<Vec<String>> {
+    if allowed.is_empty() {
+        return Ok(packs.keys().cloned().collect());
+    }
+    let mut result = Vec::new();
+    for item in allowed {
+        let code = item.trim().to_ascii_lowercase();
+        ensure!(
+            packs.contains_key(&code),
+            "TINYASR_ALLOWED_LANGUAGES requires installed base codes, got {item:?}"
+        );
+        if !result.contains(&code) {
+            result.push(code);
+        }
+    }
+    Ok(result)
+}
+
 fn seconds(samples: usize) -> f64 {
     samples as f64 / f64::from(SAMPLE_RATE)
 }
@@ -221,6 +313,18 @@ fn discover(dir: &Path) -> Result<BTreeMap<String, PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detection_filter_does_not_remove_explicit_models() {
+        let packs = BTreeMap::from(["ru", "en", "ja"].map(|s| (s.to_owned(), PathBuf::new())));
+        assert_eq!(
+            detection_languages(&[], &packs).unwrap(),
+            ["en", "ja", "ru"]
+        );
+        let allowed = [" RU ", "en", "ru"].map(String::from);
+        assert_eq!(detection_languages(&allowed, &packs).unwrap(), ["ru", "en"]);
+        assert!(detection_languages(&["xx".into()], &packs).is_err());
+    }
 
     #[test]
     fn prefers_dedicated_models_and_canonical_english() {
