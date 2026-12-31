@@ -58,9 +58,31 @@ def check_russian_pauses(base, clips):
         assert auto["text"] == forced["text"] and auto["text"]
 
 
+def check_english_punctuation(base, clips):
+    # At ~24 s, a pause after "there" previously finalized the decoder,
+    # yielding "there are... There are" when the next phrase exceeded the cap.
+    with wave.open(str(clips / "en.wav"), "rb") as src:
+        params = src.getparams()
+        pcm = src.readframes(src.getnframes())
+    cut = round(3.12 * params.framerate) * params.sampwidth
+    pause = bytes(round(.9 * params.framerate) * params.sampwidth)
+    for samples in (pcm * 3 + pcm[:cut] + pause + pcm[cut:], pcm[:cut]):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as out:
+            out.setparams(params)
+            out.writeframes(samples)
+        wav = buf.getvalue()
+        auto = json.loads(transcribe(base, wav, "response_format=verbose_json"))
+        forced = json.loads(transcribe(base, wav, "language=en"))
+        print("English punctuation", auto["text"][-110:])
+        assert auto["language"] == "en"
+        assert auto["text"] == forced["text"] and auto["text"]
+
+
 def main():
     clips = Path(sys.argv[1])
     base = sys.argv[2] if len(sys.argv) > 2 else "http://localhost:8080"
+    check_english_punctuation(base, clips)
     check_russian_pauses(base, clips)
     for order in (["en", "ru"], ["ru", "en"], ["en", "ru"] * 2):
         wav = audio(clips, order)

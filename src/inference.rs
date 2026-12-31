@@ -123,16 +123,29 @@ impl Engine {
             pieces: Vec::new(),
         };
         let candidates: Vec<_> = self.candidates.iter().map(String::as_str).collect();
-        let total = crate::segment::split(
-            chunks,
-            vad,
-            |samples| detector.detect(samples, &candidates),
-            |offset, samples, code| {
-                let part = self.single(std::iter::once(samples), Some(code), prompt, keywords)?;
-                result.append(part, seconds(offset) as f32);
-                Ok::<_, InferenceError>(())
-            },
-        )?;
+        let mut windows =
+            crate::segment::windows(chunks, vad, |samples| detector.detect(samples, &candidates))
+                .peekable();
+        let mut total = 0;
+        while let Some((code, first)) = windows.next() {
+            if code.is_empty() {
+                total += first.len();
+                continue;
+            }
+            // Feed the normal file decoder lazily. Only a real language change
+            // or the end of the upload should finish its transcription.
+            let offset = seconds(total) as f32;
+            let rest = std::iter::from_fn(|| {
+                windows
+                    .next_if(|(lang, _)| lang == &code)
+                    .map(|(_, pcm)| pcm)
+            });
+            let audio = std::iter::once(first)
+                .chain(rest)
+                .inspect(|pcm| total += pcm.len());
+            let part = self.single(audio, Some(&code), prompt, keywords)?;
+            result.append(part, offset);
+        }
         result.duration = seconds(total);
         Ok(result)
     }
