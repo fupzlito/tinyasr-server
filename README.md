@@ -22,11 +22,11 @@ services:
       TINYASR_CACHE_SIZE: "1"
 ```
 
-The server borrows the pause-based approach from [OpenBot](https://github.com/openbot-hub/openbot/blob/main/apps/mobile/modules/speech/ios/SpeechModule.swift). Silero looks for roughly 700 ms of silence and leaves 300 ms of that pause for the next segment. Continuous speech is split near a low-energy point in the last three seconds of a 25-second window. TinyLID selects one language per segment. A switch inside an uninterrupted sentence can still be missed. The existing model cache shares the EN/RU/UK pack. A second Silero pass and language detection per segment add some CPU work.
+The server borrows the pause-based approach from [OpenBot](https://github.com/openbot-hub/openbot/blob/main/apps/mobile/modules/speech/ios/SpeechModule.swift). Silero looks for roughly 700 ms of silence and leaves 300 ms of that pause for the next segment. Continuous speech is split near a low-energy point in the last three seconds of a 25-second window. TinyLID checks the language at each pause. Adjacent phrases in the same language share a decoder for up to 25 seconds so that a pause preserves sentence context. A fragment shorter than two seconds (including padding) with a TinyLID score below 0.5 keeps the preceding language. Brief switches and switches inside an uninterrupted sentence can still be missed. The existing model cache shares the EN/RU/UK pack. A second Silero pass and language detection per segment add some CPU work.
 
 Explicit request languages and fixed server languages bypass segmentation. The filter only constrains automatic detection. Existing prompts and keywords apply independently to each decoder. Paragraph formatting operates within each segment. The server returns one response with the original duration and global timestamps. In segmented mode the verbose language field reports the first segment that produced words, or `und` for an empty result. No live partial results are sent.
 
-To check a running server with the above settings, run `python3 tests/mixed.py /path/to/hermes-asr/tests/clips` using the pinned Hermes checkout. The test joins English and Russian FLEURS clips in both orders and checks the transcript and timeline. It uses curl and Python's standard library.
+To check a running server with the above settings, run `python3 tests/mixed.py /path/to/hermes-asr/tests/clips` using the pinned Hermes checkout. The test compares paused Russian speech with forced Russian, then joins English and Russian FLEURS clips in both orders and checks the transcript and timeline. It uses curl and Python's standard library.
 
 ## Run the server
 

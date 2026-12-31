@@ -11,10 +11,52 @@ const CAP: usize = RATE * 25;
 pub fn split<E>(
     chunks: impl Iterator<Item = Vec<f32>>,
     vad: &Vad,
-    emit: impl FnMut(usize, Vec<f32>) -> Result<(), E>,
+    detect: impl FnMut(&[f32]) -> Option<(String, f32)>,
+    emit: impl FnMut(usize, Vec<f32>, &str) -> Result<(), E>,
 ) -> Result<usize, E> {
     let mut state = VadState::new();
-    split_with(chunks, |frame| vad.chunk(&mut state, frame), emit)
+    group(chunks, |frame| vad.chunk(&mut state, frame), detect, emit)
+}
+
+// Pauses are opportunities to check the language. Keep the original PCM,
+// including pauses, together until the language changes or we reach the cap.
+fn group<E>(
+    chunks: impl Iterator<Item = Vec<f32>>,
+    score: impl FnMut(&[f32]) -> f32,
+    mut detect: impl FnMut(&[f32]) -> Option<(String, f32)>,
+    mut emit: impl FnMut(usize, Vec<f32>, &str) -> Result<(), E>,
+) -> Result<usize, E> {
+    let mut start = 0;
+    let mut pending = Vec::new();
+    let mut language = String::new();
+    let total = split_with(chunks, score, |offset, samples| {
+        let fits = start + pending.len() == offset && pending.len() + samples.len() <= CAP;
+        let Some((mut code, confidence)) = detect(&samples) else {
+            if !pending.is_empty() && fits {
+                pending.extend(samples);
+            }
+            return Ok(());
+        };
+        // A short fragment with a weak TinyLID score is poor evidence of a switch.
+        if !language.is_empty() && samples.len() < 2 * RATE && confidence < 0.5 {
+            code.clone_from(&language);
+        }
+        if !pending.is_empty() && (!fits || code != language) {
+            emit(start, std::mem::take(&mut pending), &language)?;
+        }
+        if pending.is_empty() {
+            start = offset;
+            language = code;
+            pending = samples;
+        } else {
+            pending.extend(samples);
+        }
+        Ok(())
+    })?;
+    if !pending.is_empty() {
+        emit(start, pending, &language)?;
+    }
+    Ok(total)
 }
 
 fn split_with<E>(
@@ -111,6 +153,34 @@ mod tests {
         assert_eq!(ends.len(), 2);
         assert!(ends[0].abs_diff(2 * RATE + PAUSE - LEAD) < 2 * FRAME);
         assert_eq!(ends, partition(&audio, 173));
+    }
+
+    #[test]
+    fn pause_only_splits_the_decoder_on_a_clear_switch() {
+        // Each burst lasts half a second, separated by a second of silence.
+        let mut audio = vec![0.; 5 * RATE];
+        for start in [0, RATE * 3 / 2, RATE * 3] {
+            audio[start..start + RATE / 2].fill(1.);
+        }
+        let mut guesses = [("ru", 0.95), ("en", 0.11), ("en", 0.9)].into_iter();
+        let mut runs = Vec::new();
+        group(
+            audio.chunks(311).map(<[f32]>::to_vec),
+            |x| x[0],
+            |_| guesses.next().map(|(lang, p)| (lang.to_owned(), p)),
+            |offset, samples, lang| {
+                assert_eq!(samples, audio[offset..offset + samples.len()]);
+                runs.push((offset, samples.len(), lang.to_owned()));
+                Ok::<_, ()>(())
+            },
+        )
+        .unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].2, "ru");
+        assert_eq!(runs[1].2, "en");
+        assert_eq!(runs[0].1, runs[1].0);
+        assert!(runs[1].0.abs_diff(2 * RATE + PAUSE - LEAD) < 2 * FRAME);
+        assert_eq!(runs[1].0 + runs[1].1, audio.len());
     }
 
     #[test]

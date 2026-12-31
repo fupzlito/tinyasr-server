@@ -33,9 +33,35 @@ def transcribe(base, wav, *fields):
     return subprocess.check_output(cmd + [base + "/v1/audio/transcriptions"], input=wav)
 
 
+def check_russian_pauses(base, clips):
+    # Reproduce a mid-sentence pause and a run of short, ambiguous fragments.
+    # Compare to this build's forced-Russian decoder, not a fixed transcript.
+    with wave.open(str(clips / "ru.wav"), "rb") as src:
+        pcm = src.readframes(src.getnframes())
+        params = src.getparams()
+    for pauses in ((2.72, 4.0, 5.32), (4.47, 4.90, 5.35)):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as out:
+            out.setparams(params)
+            start = 0
+            for pause in pauses:
+                end = round(pause * params.framerate) * params.sampwidth
+                out.writeframes(pcm[start:end])
+                out.writeframes(bytes(params.framerate * params.sampwidth))
+                start = end
+            out.writeframes(pcm[start:])
+        wav = buf.getvalue()
+        auto = json.loads(transcribe(base, wav, "response_format=verbose_json"))
+        forced = json.loads(transcribe(base, wav, "language=ru"))
+        print(pauses, auto["language"], auto["text"])
+        assert auto["language"] == "ru"
+        assert auto["text"] == forced["text"] and auto["text"]
+
+
 def main():
     clips = Path(sys.argv[1])
     base = sys.argv[2] if len(sys.argv) > 2 else "http://localhost:8080"
+    check_russian_pauses(base, clips)
     for order in (["en", "ru"], ["ru", "en"], ["en", "ru"] * 2):
         wav = audio(clips, order)
         data = json.loads(transcribe(base, wav, "response_format=verbose_json",

@@ -112,7 +112,8 @@ impl Engine {
         prompt: &str,
         keywords: &[String],
     ) -> Result<Transcript, InferenceError> {
-        let (None, Some(vad)) = (language, &self.segment_vad) else {
+        let (None, Some(vad), Some(detector)) = (language, &self.segment_vad, &self.detector)
+        else {
             return self.single(chunks, language, prompt, keywords);
         };
 
@@ -121,11 +122,17 @@ impl Engine {
             duration: 0.0,
             pieces: Vec::new(),
         };
-        let total = crate::segment::split(chunks, vad, |offset, samples| {
-            let part = self.single(std::iter::once(samples), None, prompt, keywords)?;
-            result.append(part, seconds(offset) as f32);
-            Ok::<_, InferenceError>(())
-        })?;
+        let candidates: Vec<_> = self.candidates.iter().map(String::as_str).collect();
+        let total = crate::segment::split(
+            chunks,
+            vad,
+            |samples| detector.detect(samples, &candidates),
+            |offset, samples, code| {
+                let part = self.single(std::iter::once(samples), Some(code), prompt, keywords)?;
+                result.append(part, seconds(offset) as f32);
+                Ok::<_, InferenceError>(())
+            },
+        )?;
         result.duration = seconds(total);
         Ok(result)
     }
